@@ -1,0 +1,121 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+mode=""
+cwd="$(pwd)"
+output_last=""
+model="mock-gpt"
+sandbox="workspace-write"
+reasoning="low"
+approval="never"
+json_mode=0
+prompt=""
+
+while (($# > 0)); do
+  case "$1" in
+    exec|resume)
+      mode="$1"
+      shift
+      ;;
+    -C)
+      cwd="$2"
+      shift 2
+      ;;
+    -o)
+      output_last="$2"
+      shift 2
+      ;;
+    -m)
+      model="$2"
+      shift 2
+      ;;
+    -s)
+      sandbox="$2"
+      shift 2
+      ;;
+    -c)
+      if [[ "$2" =~ model_reasoning_effort=\"?([^\"]+)\"? ]]; then
+        reasoning="${BASH_REMATCH[1]}"
+      fi
+      shift 2
+      ;;
+    --json)
+      json_mode=1
+      shift
+      ;;
+    --output-schema)
+      shift 2
+      ;;
+    --skip-git-repo-check|--full-auto|--ephemeral)
+      shift
+      ;;
+    --*)
+      shift
+      ;;
+    -*)
+      shift 2
+      ;;
+    *)
+      prompt="$1"
+      shift
+      if (($# > 0)); then
+        prompt="$prompt $*"
+      fi
+      break
+      ;;
+  esac
+done
+
+if [[ -z "$mode" ]]; then
+  mode="exec"
+fi
+
+if [[ -z "$output_last" ]]; then
+  echo "mock-codex: missing -o last-file" >&2
+  exit 2
+fi
+
+mkdir -p "$(dirname "$output_last")"
+printf 'Mock last message for %s\n' "$mode" >"$output_last"
+
+pushd "$cwd" >/dev/null
+
+status=0
+while IFS= read -r line; do
+  if [[ "$line" =~ MOCK_WRITE[[:space:]]+([^[:space:]]+)[[:space:]]+(.+)$ ]]; then
+    path="${BASH_REMATCH[1]}"
+    content="${BASH_REMATCH[2]}"
+    mkdir -p "$(dirname "$path")"
+    printf '%s\n' "$content" >"$path"
+  fi
+
+  if [[ "$line" =~ MOCK_TOUCH[[:space:]]+([^[:space:]]+)$ ]]; then
+    path="${BASH_REMATCH[1]}"
+    mkdir -p "$(dirname "$path")"
+    : >"$path"
+  fi
+
+  if [[ "$line" =~ MOCK_FAIL ]]; then
+    status=9
+  fi
+done < <(printf '%s\n' "$prompt" | tr ';' '\n')
+
+popd >/dev/null
+
+session_id="mock-session-$$"
+if (( json_mode )); then
+  printf '{"type":"session_meta","payload":{"id":"%s","cwd":"%s"}}\n' "$session_id" "$cwd"
+  printf '{"type":"turn_context","payload":{"cwd":"%s","model":"%s","approval_policy":"%s","sandbox_policy":{"type":"%s"},"effort":"%s"}}\n' \
+    "$cwd" "$model" "$approval" "$sandbox" "$reasoning"
+  printf '{"type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"total_tokens":321}}}}\n'
+else
+  printf 'session id: %s\n' "$session_id"
+  printf 'workdir: %s\n' "$cwd"
+  printf 'model: %s\n' "$model"
+  printf 'approval: %s\n' "$approval"
+  printf 'sandbox: %s\n' "$sandbox"
+  printf 'reasoning effort: %s\n' "$reasoning"
+  printf 'tokens used\n321\n'
+fi
+
+exit "$status"
